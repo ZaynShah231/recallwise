@@ -1,0 +1,217 @@
+// Recallwise database schema.
+// Docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Plan {
+  FREE
+  SELLER
+  SHOP
+}
+
+enum RecallSource {
+  CPSC
+  NHTSA
+  FDA
+}
+
+enum ItemStatus {
+  ACTIVE
+  SOLD
+  ARCHIVED
+}
+
+enum MatchStrength {
+  STRONG
+  POSSIBLE
+}
+
+enum MatchStatus {
+  NEW
+  CONFIRMED
+  DISMISSED
+}
+
+model User {
+  id                   String    @id @default(cuid())
+  email                String    @unique
+  createdAt            DateTime  @default(now())
+  lastSeenAt           DateTime?
+  onboardedAt          DateTime?
+  // What the seller sells, used to pick recalls for the weekly digest.
+  categories           String[]  @default([])
+  // 0 = Sunday ... 6 = Saturday (UTC). Default Monday.
+  digestDay            Int       @default(1)
+  digestEnabled        Boolean   @default(true)
+  alertsEnabled        Boolean   @default(true)
+  plan                 Plan      @default(FREE)
+  stripeCustomerId     String?   @unique
+  stripeSubscriptionId String?   @unique
+  subscriptionStatus   String?
+  sessions             Session[]
+  items                Item[]
+  checks               Check[]
+  events               Event[]
+  emails               EmailLog[]
+}
+
+model LoginToken {
+  id        String    @id @default(cuid())
+  email     String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([email, createdAt])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model Recall {
+  id           String       @id @default(cuid())
+  source       RecallSource
+  sourceId     String
+  recallNumber String?
+  title        String
+  url          String?
+  recallDate   DateTime
+  products     String       @default("")
+  firms        String       @default("")
+  description  String       @default("")
+  hazard       String       @default("")
+  remedy       String       @default("")
+  upcs         String[]     @default([])
+  category     String       @default("other")
+  imageUrl     String?
+  // Lower-case words, used for brand and product-name lookups.
+  searchText   String       @default("")
+  // Lower-case letters and digits only (no spaces), used for model numbers and barcodes.
+  searchCompact String      @default("")
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+  matches      Match[]
+
+  @@unique([source, sourceId])
+  @@index([recallDate])
+  @@index([createdAt])
+  @@index([category, recallDate])
+}
+
+model Item {
+  id            String     @id @default(cuid())
+  userId        String
+  user          User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name          String
+  brand         String     @default("")
+  model         String     @default("")
+  upc           String     @default("")
+  notes         String     @default("")
+  status        ItemStatus @default(ACTIVE)
+  createdAt     DateTime   @default(now())
+  lastCheckedAt DateTime?
+  matches       Match[]
+  checks        Check[]
+
+  @@index([userId, status])
+}
+
+model Match {
+  id         String        @id @default(cuid())
+  itemId     String
+  item       Item          @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  recallId   String
+  recall     Recall        @relation(fields: [recallId], references: [id], onDelete: Cascade)
+  score      Int
+  strength   MatchStrength
+  reasons    String[]      @default([])
+  status     MatchStatus   @default(NEW)
+  createdAt  DateTime      @default(now())
+  notifiedAt DateTime?
+  reviewedAt DateTime?
+
+  @@unique([itemId, recallId])
+  @@index([status])
+}
+
+// The "check log": a record that the seller looked an item up, and what we found.
+model Check {
+  id          String   @id @default(cuid())
+  userId      String?
+  user        User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  itemId      String?
+  item        Item?    @relation(fields: [itemId], references: [id], onDelete: SetNull)
+  name        String   @default("")
+  brand       String   @default("")
+  model       String   @default("")
+  upc         String   @default("")
+  strongCount Int      @default(0)
+  possibleCount Int    @default(0)
+  // Recall numbers shown, so the log says exactly what was found at that time.
+  resultRefs  String[] @default([])
+  createdAt   DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([createdAt])
+}
+
+// Product usage events for retention metrics. No IP addresses or device data.
+model Event {
+  id        String   @id @default(cuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String
+  meta      Json?
+  createdAt DateTime @default(now())
+
+  @@index([type, createdAt])
+  @@index([userId, createdAt])
+}
+
+model EmailLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  to         String
+  kind       String
+  subject    String
+  // Unique key stops duplicate digests/alerts if a job runs twice.
+  dedupeKey  String?  @unique
+  status     String   @default("sent")
+  providerId String?
+  // Only stored outside production, so local tests can read sign-in links.
+  devBody    String?
+  createdAt  DateTime @default(now())
+
+  @@index([kind, createdAt])
+  @@index([to, createdAt])
+}
+
+model SyncRun {
+  id         String       @id @default(cuid())
+  source     RecallSource
+  mode       String
+  startedAt  DateTime     @default(now())
+  finishedAt DateTime?
+  added      Int          @default(0)
+  updated    Int          @default(0)
+  error      String?
+
+  @@index([source, startedAt])
+}
